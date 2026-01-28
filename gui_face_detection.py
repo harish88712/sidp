@@ -1,15 +1,27 @@
 import cv2
 import numpy as np
 import mediapipe as mp
-from tensorflow.keras.models import load_model
+import onnxruntime as ort
 import tkinter as tk
 from tkinter import ttk
 import win32com.client
 
 # -----------------------------
-# Load pre-trained emotion model
+# Load pre-trained emotion model (ONNX with DirectML GPU)
 # -----------------------------
-emotion_model = load_model("emotion_model.h5", compile=False)
+# Use DirectML execution provider for GPU acceleration on Windows
+session_options = ort.SessionOptions()
+session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+# Try DirectML (GPU), fall back to CPU if unavailable
+providers = ['DmlExecutionProvider', 'CPUExecutionProvider']
+emotion_session = ort.InferenceSession("emotion_model.onnx", sess_options=session_options, providers=providers)
+
+# Print which provider is being used
+print(f"ONNX Runtime using: {emotion_session.get_providers()}")
+
+input_name = emotion_session.get_inputs()[0].name
+output_name = emotion_session.get_outputs()[0].name
 emotions = ["Angry", "Disgust", "Fear", "Happy", "Sad", "Surprise", "Neutral"]
 
 # -----------------------------
@@ -31,14 +43,13 @@ def get_camera_devices(max_devices=5):
     Returns list of (index, camera_name)
     """
     devices = []
-    graph = win32com.client.Dispatch("FilterGraph")
-    enum = graph.EnumFilters()
-
     idx = 0
     while idx < max_devices:
         cap = cv2.VideoCapture(idx)
         if cap.isOpened():
             try:
+                graph = win32com.client.Dispatch("FilterGraph")
+                enum = graph.EnumFilters()
                 device = enum.Next(1)[0]
                 name = device.Name
             except:
@@ -134,8 +145,9 @@ while cap.isOpened():
             face_img = np.expand_dims(face_img, axis=0)
             face_img = np.expand_dims(face_img, axis=-1)
 
-            # Predict emotion
-            emotion_pred = emotion_model.predict(face_img, verbose=0)
+            # Predict emotion (ONNX Runtime GPU inference)
+            face_img = face_img.astype(np.float32)
+            emotion_pred = emotion_session.run([output_name], {input_name: face_img})[0]
             emotion_label = emotions[np.argmax(emotion_pred)]
 
             cv2.putText(
